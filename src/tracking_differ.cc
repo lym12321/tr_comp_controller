@@ -4,11 +4,30 @@
 
 #include "planner/tracking_differ.h"
 
-#include <cassert>
 #include <cmath>
 #include <numbers>
 
+#if __has_include("bsp/def.h")
+#include "bsp/def.h"
+#else
+#include <cassert>
+#ifndef BSP_ASSERT
+#define BSP_ASSERT(expr) assert(expr)
+#endif
+#endif
+
 using namespace planner;
+
+namespace {
+bool is_valid_para(float omega, float zeta, float frc) {
+    if (!std::isfinite(omega) || !std::isfinite(zeta) || !std::isfinite(frc) ||
+        omega < 0.0f || zeta < 0.0f || frc <= 0.0f) {
+        return false;
+    }
+    const float h = omega / frc;
+    return std::isfinite(h) && (zeta * h < 1.0f) && (h * h + 4.0f * zeta * h < 4.0f);
+}
+}
 
 /**
  * @param omega 自然频率，值越大响应越快；但离散实现中 omega * dt 过大可能导致振荡
@@ -16,11 +35,11 @@ using namespace planner;
  * @param frc 更新频率，单位 Hz
  */
 tracking_differ::tracking_differ(float omega, float zeta, float frc)
-    : omega_(omega),
-      zeta_(zeta),
-      delta_time_(frc > 0.0f ? 1.0f / frc : 0.0f) {
-    assert(std::isfinite(omega) && std::isfinite(zeta) && std::isfinite(frc) &&
-        omega >= 0 && zeta >= 0 && frc > 0);
+    : omega_(0.0f),
+      zeta_(0.0f),
+      delta_time_(0.0f) {
+    BSP_ASSERT(is_valid_para(omega, zeta, frc));
+    set_para(omega, zeta, frc);
 }
 
 /**
@@ -51,8 +70,7 @@ void tracking_differ::clear(float target) {
  * @param frc 更新频率，单位 Hz
  */
 void tracking_differ::set_para(float omega, float zeta, float frc) {
-    if (!std::isfinite(omega) || !std::isfinite(zeta) || !std::isfinite(frc) ||
-        omega < 0 || zeta < 0 || frc <= 0) return;
+    if (!is_valid_para(omega, zeta, frc)) return;
     omega_ = omega;
     zeta_ = zeta;
     delta_time_ = 1.0f / frc;
@@ -74,8 +92,11 @@ std::array <float, 2> tracking_differ::update(float target) {
         - 2.0f * zeta_ * omega_ * track_[1];
 
     // 半隐式 Euler 积分
-    track_[1] += ddot_tracking * delta_time_;
-    track_[0]  += track_[1] * delta_time_;
+    const float next_v = track_[1] + ddot_tracking * delta_time_;
+    const float next_x = track_[0] + next_v * delta_time_;
+    if (!std::isfinite(next_v) || !std::isfinite(next_x)) return track_;
+    track_[1] = next_v;
+    track_[0] = next_x;
 
     return track_;
 }
@@ -92,17 +113,24 @@ std::array <float, 2> tracking_differ::update_limit(float target) {
     if (!std::isfinite(target)) return {wrap_pi(track_[0]), track_[1]};
     // 计算当前输入角度和上一次展开角度之间的最短角度差
     constexpr float pi = std::numbers::pi_v<float>;
-    float delta = std::fmod(target - target_, 2.0f * pi);
+    constexpr float two_pi = 2.0f * pi;
+    float delta = std::fmod(target - target_, two_pi);
 
     // 如果角度差超过 PI，说明跨过了跳变边界，需要选择另一侧的最短路径
     if (std::fabs(delta) > pi) {
-        delta -= (delta > 0.0f ? 1.0f : -1.0f) * 2.0f * pi;
+        delta -= (delta > 0.0f ? 1.0f : -1.0f) * two_pi;
     }
 
     // 将输入角度展开成连续角度，避免 PI 和 -PI 附近的突变
     target_ += delta;
 
-    return update_mod(target_);
+    const auto out = update_mod(target_);
+    const float shift = std::trunc(track_[0] / two_pi) * two_pi;
+    if (shift != 0.0f) {
+        track_[0] -= shift;
+        target_ -= shift;
+    }
+    return out;
 }
 
 /**

@@ -7,8 +7,16 @@
 #pragma once
 
 #include <algorithm>
-#include <cassert>
 #include <cmath>
+
+#if __has_include("bsp/def.h")
+#include "bsp/def.h"
+#else
+#include <cassert>
+#ifndef BSP_ASSERT
+#define BSP_ASSERT(expr) assert(expr)
+#endif
+#endif
 
 namespace controller {
     class pid {
@@ -19,10 +27,11 @@ namespace controller {
 
         void clear() {
             err = i_out = 0;
+            has_prev_ = false;
         }
 
         void init(const pid_para_t &para) {
-            assert(std::isfinite(para.kp) && std::isfinite(para.ki) && std::isfinite(para.kd) &&
+            BSP_ASSERT(std::isfinite(para.kp) && std::isfinite(para.ki) && std::isfinite(para.kd) &&
                 std::isfinite(para.int_limit) && std::isfinite(para.out_limit) &&
                 para.int_limit >= 0 && para.out_limit >= 0);
             para_ = para;
@@ -60,9 +69,18 @@ namespace controller {
             err = target - current;
             const float p_out = para_.kp * err;
             i_out += para_.ki * err * dt;
-            const float d_out = para_.kd * (err - lst_err) / dt;
+            const float d_out = has_prev_ ? (para_.kd * (err - lst_err) / dt) : 0.0f;
+            has_prev_ = true;
+            if (!std::isfinite(i_out)) {
+                clear();
+                return 0.0f;
+            }
             i_out = std::clamp(i_out, -para_.int_limit, para_.int_limit);
             const float out = p_out + i_out + d_out;
+            if (!std::isfinite(out)) {
+                clear();
+                return 0.0f;
+            }
             return std::clamp(out, -para_.out_limit, para_.out_limit);
         }
 
@@ -73,5 +91,6 @@ namespace controller {
     private:
         pid_para_t para_ = {};
         float err = 0, i_out = 0;
+        bool has_prev_ = false;
     };
 }

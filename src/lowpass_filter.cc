@@ -4,10 +4,18 @@
 
 #include "filter/lowpass_filter.h"
 
-#include <cassert>
 #include <cmath>
 #include <limits>
 #include <numbers>
+
+#if __has_include("bsp/def.h")
+#include "bsp/def.h"
+#else
+#include <cassert>
+#ifndef BSP_ASSERT
+#define BSP_ASSERT(expr) assert(expr)
+#endif
+#endif
 
 using namespace filter;
 
@@ -17,7 +25,7 @@ using namespace filter;
  * @param sampling_frequency 采样频率
  */
 low_pass_filter::low_pass_filter(float cut_frequency, float sampling_frequency) {
-	assert(std::isfinite(cut_frequency) && std::isfinite(sampling_frequency) &&
+	BSP_ASSERT(std::isfinite(cut_frequency) && std::isfinite(sampling_frequency) &&
 		cut_frequency > 0 && sampling_frequency > 0);
 	set_params(cut_frequency, sampling_frequency);
 }
@@ -40,6 +48,8 @@ void low_pass_filter::set_params(float cut_frequency, float sampling_frequency) 
 
 float low_pass_filter::update(float sample) {
 	if (!std::isfinite(sample)) return std::numeric_limits<float>::quiet_NaN();
-	current_out_ = (1-filter_coe_)*current_out_ + filter_coe_*sample;
+	const float next = (1.0f - filter_coe_) * current_out_ + filter_coe_ * sample;
+	if (!std::isfinite(next)) return std::numeric_limits<float>::quiet_NaN();
+	current_out_ = next;
 	return current_out_;
 }
